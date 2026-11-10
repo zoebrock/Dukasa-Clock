@@ -890,33 +890,35 @@ const BREAK_SCHEDULE=[
     group:"Pharmacists",
     note:"Pharmacists should only be on the phone for clinical enquiries.",
     slots:[
-      {time:"12:00 PM",dur:"40 min",days:["Rob, Helena","Rob, Helena","Rob, Helena, Kirti","Rob, Helena, Kirti","Rob, Helena"]},
-      {time:"12:30 PM",dur:"40 min",days:["Sadik, Eneb","Sadik","Sadik, Eneb","Sadik","Sadik, Eneb"]},
-      {time:"1:00 PM",dur:"50 min",days:["Nafisa","Nafisa","Nafisa","Nafisa","Nafisa"]},
-      {time:"1:30 PM",dur:"40 min",days:["Elli, Manisha","Manisha","Elli, Manisha","Manisha","Elli, Manisha"]},
-      {time:"2:00 PM",dur:"40 min",days:["Jonathan","Jonathan","Jonathan","Jonathan","Jonathan"]}
+      {time:"11:00 AM",dur:"40 min",days:["Helena, Alaa","Helena, Alaa","Helena, Alaa","Helena, Alaa","Helena, Alaa"]},
+      {time:"11:30 AM",dur:"40 min",days:["Neha, Jonathan","Neha, Jonathan","Neha, Jonathan","Neha, Jonathan","Neha, Jonathan"]},
+      {time:"12:00 PM",dur:"40 min",days:["Rob, Manisha","Rob, Manisha","Rob, Manisha","Rob, Manisha","Rob, Manisha"]},
+      {time:"12:30 PM",dur:"40 min",days:["Sadik, Eneb","Sadik, Eneb","Sadik, Eneb","Sadik, Eneb","Sadik, Eneb"]},
+      {time:"1:00 PM",dur:"40 min",days:["Nafisa","Nafisa","Nafisa","Nafisa","Nafisa"]},
+      {time:"1:30 PM",dur:"40 min",days:["Elli","","Kirti, Elli","Kirti, Elli","Elli"]}
     ]
   },
   {
-    group:"Dispense & lab techs",
+    group:"Dispense, stock & lab",
     slots:[
       {time:"10:30 AM",dur:"10 min",days:["Simon","Simon","Simon","Simon","Simon"]},
-      {time:"11:30 AM",dur:"40 min",days:["Julian, Meryll, Mathew","Julian, Mathew","Julian, Meryll, Mathew","Julian, Mathew","Julian, Meryll, Mathew"]},
-      {time:"12:00 PM",dur:"30 / 40 min",days:["Kim, Simon, Samantha","Kim, Simon, Samantha","Kim, Simon, Samantha","Kim, Simon, Samantha","Kim, Simon, Samantha"]},
-      {time:"12:30 PM",dur:"50 min",days:["Christina, Antigone","Christina, Antigone","Christina, Antigone","Christina, Antigone","Christina, Antigone"]},
-      {time:"1:00 PM",dur:"40 min",days:["Sofia, Aristotle","Sofia, Aristotle","Sofia, Aristotle","Sofia, Aristotle","Sofia, Aristotle"]},
-      {time:"1:30 PM",dur:"40 min",days:["Valerie, Tina, Natalie","Valerie, Tina, Natalie","Valerie, Tina, Natalie","Valerie, Tina, Natalie","Valerie, Tina, Natalie"]},
-      {time:"2:00 PM",dur:"40 min",days:["Arman","Arman","Arman","Arman","Arman"]}
+      {time:"11:00 AM",dur:"40 min",days:["Josh","Josh","Josh","Josh","Josh"]},
+      {time:"11:30 AM",dur:"40 min",days:["Julian","Julian","Julian","Julian","Julian"]},
+      {time:"12:00 PM",dur:"50 min (Mathew 40 min)",days:["Antigone, Christina, Mathew","Antigone, Christina, Mathew","Antigone, Christina, Mathew","Antigone, Christina, Mathew","Antigone, Christina, Mathew"]},
+      {time:"12:30 PM",dur:"30 min",days:["Simon","Simon","Simon","Simon","Simon"]},
+      {time:"1:00 PM",dur:"40 min",days:["Valerie, Tina, Natalie, Aristotle","Valerie, Tina, Natalie, Aristotle","Valerie, Tina, Natalie, Aristotle","Valerie, Tina, Natalie, Aristotle","Valerie, Tina, Natalie, Aristotle"]},
+      {time:"1:30 PM",dur:"40 min",days:["Arman","Arman","Arman","Arman","Arman"]}
     ]
   },
   {
-    group:"Admin & dispatch",
+    group:"Admin, logistics & operations",
     slots:[
-      {time:"12:00 PM",dur:"40 min",days:["Harrison","Harrison","Harrison","Harrison","Harrison"]},
-      {time:"12:30 PM",dur:"40 min",days:["Kush","Kush","Kush","Kush","Kush"]},
-      {time:"1:00 PM",dur:"50 min",days:["Rahal, Crystal","Rahal, Crystal","Rahal, Crystal","Rahal, Crystal","Rahal, Crystal"]},
-      {time:"1:30 PM",dur:"40 min",days:["Nick","Nick","Nick","Nick","Nick"]},
-      {time:"2:00 PM",dur:"50 min",days:["Zoe","Zoe","Zoe","Zoe","Zoe"]}
+      {time:"11:00 AM",dur:"40 min",days:["Nic","","","",""]},
+      {time:"11:30 AM",dur:"40 min",days:["Harrison","Harrison","Harrison","Harrison","Harrison"]},
+      {time:"12:00 PM",dur:"40 min",days:["Zoe","Zoe","Zoe","Zoe","Zoe"]},
+      {time:"1:00 PM",dur:"40 min",days:["Rahal","Rahal","Rahal","Rahal","Rahal"]},
+      {time:"1:30 PM",dur:"40 min",days:["Anthony","Anthony","Anthony","Anthony","Anthony"]},
+      {time:"2:00 PM",dur:"50 min",days:["Crystal","Crystal","Crystal","Crystal","Crystal"]}
     ]
   }
 ];
@@ -943,7 +945,7 @@ function renderBreaksSchedule(){
         ${group.slots.map((slot,i)=>`
           <div style="display:grid;grid-template-columns:100px repeat(5,1fr);${i<group.slots.length-1?'border-bottom:1px solid var(--border)':''}">
             <div style="padding:14px;font-size:13.5px;font-weight:700;color:var(--text)">${slot.time}</div>
-            ${slot.days.map(names=>`<div style="padding:14px"><div style="font-size:13.5px;color:var(--text)">${names}</div><div style="font-size:11.5px;color:var(--t3);margin-top:2px">${slot.dur}</div></div>`).join('')}
+            ${slot.days.map(names=>`<div style="padding:14px">${names?`<div style="font-size:13.5px;color:var(--text)">${names}</div><div style="font-size:11.5px;color:var(--t3);margin-top:2px">${slot.dur}</div>`:''}</div>`).join('')}
           </div>
         `).join('')}
       </div>
