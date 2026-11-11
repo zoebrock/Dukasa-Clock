@@ -658,7 +658,8 @@ preload(keys, callback) {
       contractDays: r.contract_days,
       contractPerDay: r.contract_per_day,
       contractedHrsPerWeek: r.contracted_hrs_per_week,
-      autoShift: r.auto_shift
+      autoShift: r.auto_shift,
+      breakSchedule: r.break_schedule || null
     }));
 
     CACHE['rx3_shifts'] = _canonicalClockShifts(safeShiftRows);
@@ -693,6 +694,7 @@ _cacheClockEvents(_mergeClockEventsPreservingLocal(serverClockEvents, localClock
 
     _setSyncIndicator('saved');
     startShiftRealtimeSync();
+    startStaffRealtimeSync();
     if (callback) callback();
   }).catch(err => {
     console.error('Clock preload failed:', err);
@@ -746,7 +748,8 @@ _cacheClockEvents(_mergeClockEventsPreservingLocal(serverClockEvents, localClock
             contractDays: r.contract_days,
             contractPerDay: r.contract_per_day,
             contractedHrsPerWeek: r.contracted_hrs_per_week,
-            autoShift: r.auto_shift
+            autoShift: r.auto_shift,
+            breakSchedule: r.break_schedule || null
           }));
         } else if (k === 'shifts') {
           // The date-filtered server response is authoritative. Do not merge stale
@@ -811,6 +814,48 @@ function startShiftRealtimeSync() {
           renderGrid();
         } catch (e) {
           console.warn('Clock realtime shift refresh failed:', e.message);
+        }
+      }
+    )
+    .subscribe();
+}
+
+// Mirrors startShiftRealtimeSync() for the staff table — so editing a staff
+// member's break times (or anything else) in the Manager Portal reflects
+// here within a second or two, including live-updating the Lunch breaks
+// screen if it's open, with no reload needed.
+let _staffRealtimeChannel = null;
+function startStaffRealtimeSync() {
+  if (_staffRealtimeChannel) return;
+  _staffRealtimeChannel = supabaseClient2
+    .channel('clock-staff-live')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'staff' },
+      async () => {
+        try {
+          const { data, error } = await supabaseClient2.from('staff').select('*');
+          if (error) throw error;
+
+          CACHE['rx3_staff'] = (data || []).map(r => ({
+            ...r,
+            id: _id(r.id),
+            availNotes: r.avail_notes,
+            contractStart: r.contract_start,
+            contractEnd: r.contract_end,
+            contractBreak: r.contract_break,
+            contractDays: r.contract_days,
+            contractPerDay: r.contract_per_day,
+            contractedHrsPerWeek: r.contracted_hrs_per_week,
+            autoShift: r.auto_shift,
+            breakSchedule: r.break_schedule || null
+          }));
+
+          try { localStorage.setItem('rx3_staff', JSON.stringify(CACHE['rx3_staff'])); } catch(e) {}
+          renderGrid();
+          if (document.getElementById('screen-breaks')?.classList.contains('active')) renderBreaksSchedule();
+        } catch (e) {
+          console.warn('Clock realtime staff refresh failed:', e.message);
         }
       }
     )
@@ -923,16 +968,80 @@ const BREAK_SCHEDULE=[
   }
 ];
 
+// Groups staff into the same three sections the reference schedule uses —
+// checked in order, so a Pharmacist always lands in "Pharmacists" even if
+// some other field is unusual, and anything not explicitly Dispense/Stock/
+// Lab falls through to the last, catch-all group rather than disappearing.
+const BREAK_GROUP_DEFS=[
+  {group:"Pharmacists",note:"Pharmacists should only be on the phone for clinical enquiries.",test:r=>r==='Pharmacist'},
+  {group:"Dispense, stock & lab",test:r=>['Dispensary Technician','Lab Technician','Stock Technician'].includes(r)},
+  {group:"Admin, logistics & operations",test:()=>true}
+];
+
+function fmtBreakTime12h_(hhmm){
+  if(!hhmm) return '';
+  const [h,m]=hhmm.split(':').map(Number);
+  const period=h>=12?'PM':'AM';
+  const h12=((h+11)%12)+1;
+  return `${h12}:${String(m||0).padStart(2,'0')} ${period}`;
+}
+
+const BREAK_SCHEDULE_DAYS=['Mon','Tue','Wed','Thu','Fri'];
+
+// Builds the lunch break schedule live from each staff member's individual
+// breakSchedule (Manager Portal → Staff → edit a person → break times per
+// day) — so updating one person's break time there is reflected here
+// immediately, with no separate schedule to keep in sync by hand.
+function buildLiveBreakSchedule_(){
+  const staff=(DB.get('staff')||[]).filter(s=>s.breakSchedule&&Object.keys(s.breakSchedule).some(d=>s.breakSchedule[d]&&s.breakSchedule[d].time));
+  if(!staff.length) return [];
+
+  const groups=BREAK_GROUP_DEFS.map(def=>({...def,members:[]}));
+  staff.forEach(s=>{
+    const g=groups.find(g=>g.test(s.role));
+    g.members.push(s);
+  });
+
+  return groups.filter(g=>g.members.length).map(g=>{
+    const slotKeys=new Map(); // "HH:MM|min" -> {time,min}
+    g.members.forEach(s=>{
+      BREAK_SCHEDULE_DAYS.forEach(day=>{
+        const entry=s.breakSchedule[day];
+        if(entry&&entry.time){
+          const key=entry.time+'|'+(entry.min||40);
+          if(!slotKeys.has(key)) slotKeys.set(key,{time:entry.time,min:entry.min||40});
+        }
+      });
+    });
+    const sortedSlots=[...slotKeys.values()].sort((a,b)=>a.time.localeCompare(b.time));
+    const slots=sortedSlots.map(sk=>({
+      time:fmtBreakTime12h_(sk.time),
+      dur:sk.min+' min',
+      days:BREAK_SCHEDULE_DAYS.map(day=>
+        g.members.filter(s=>{
+          const entry=s.breakSchedule[day];
+          return entry&&entry.time===sk.time&&(entry.min||40)===sk.min;
+        }).map(s=>s.first).sort().join(', ')
+      )
+    }));
+    return {group:g.group, note:g.note, slots};
+  });
+}
+
 function renderBreaksSchedule(){
   const el=document.getElementById("breaks-body");
   if(!el)return;
-  // Manager-edited schedule (Manager Portal → Settings → Lunch break schedule)
-  // takes over as soon as one's been saved; the hardcoded list below is only
-  // the fallback before that's ever been done.
+  // Live, individually-set break times take over the moment any staff member
+  // has one saved. Falls back to a manager-curated schedule (Settings →
+  // Lunch break schedule) if set, then the hardcoded reference list, for
+  // whenever nobody's break times have been entered individually yet.
   const settings=DB.get("settings")||{};
-  const schedule=Array.isArray(settings.lunchBreakSchedule)&&settings.lunchBreakSchedule.length
-    ? settings.lunchBreakSchedule
-    : BREAK_SCHEDULE;
+  const liveSchedule=buildLiveBreakSchedule_();
+  const schedule=liveSchedule.length
+    ? liveSchedule
+    : (Array.isArray(settings.lunchBreakSchedule)&&settings.lunchBreakSchedule.length
+      ? settings.lunchBreakSchedule
+      : BREAK_SCHEDULE);
   el.innerHTML=schedule.map(group=>`
     <div style="margin-bottom:28px">
       <div class="serif-heading" style="font-size:16px;color:var(--text);margin-bottom:2px">${group.group}</div>
