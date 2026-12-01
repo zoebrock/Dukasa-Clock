@@ -353,14 +353,38 @@ function _clockTodayString() {
   return `${y}-${m}-${day}`;
 }
 
+// Clock events get written through several different payload shapes
+// depending on which Supabase insert variant happened to succeed for a
+// given row (the Manager Portal retries type vs event_type, timestamp vs
+// ts, when the schema is uncertain) — so a row can have its type sitting
+// in event_type instead of type, or vice versa, and its date/time only
+// derivable from a timestamp. Reading only e.type/e.date/e.time (as this
+// function used to) silently dropped those rows from this employee's day
+// state entirely — breaks never showing as active, clock in/out not
+// registering, for whichever staff happened to hit that insert variant.
+const _CLOCK_TYPE_ALIASES = {
+  'clockin': 'clock-in', 'clock-in': 'clock-in', 'in': 'clock-in',
+  'clockout': 'clock-out', 'clock-out': 'clock-out', 'out': 'clock-out',
+  'breakstart': 'break-start', 'break-start': 'break-start', 'breakin': 'break-start', 'break-in': 'break-start',
+  'breakout': 'break-end', 'break-out': 'break-end', 'breakend': 'break-end', 'break-end': 'break-end'
+};
+function _normaliseClockType(value){
+  const raw = String(value || '').trim();
+  if(!raw) return '';
+  const dashed = raw.toLowerCase().replace(/[\s_]+/g, '-');
+  const compact = raw.toLowerCase().replace(/[\s_-]+/g, '');
+  return _CLOCK_TYPE_ALIASES[dashed] || _CLOCK_TYPE_ALIASES[compact] || dashed;
+}
 function _normaliseClockEvent(e) {
   if (!e) return null;
 
   const ts = e.ts || e.timestamp || e.created_at || e.createdAt || null;
-  const type = String(e.type || '').trim();
+  const type = _normaliseClockType(e.type || e.eventType || e.event_type || e.action || e.clockType || e.clock_type);
   const empId = e.emp_id || e.empId;
   const shiftId = e.shift_id || e.shiftId || null;
   const photoUrl = e.photo_url || e.photoUrl || null;
+  const date = _cleanDate(e.date || e.clockDate || e.clock_date || (ts ? String(ts).slice(0, 10) : ''));
+  const time = _cleanTime(e.time || e.clockTime || e.clock_time || (ts ? new Date(ts).toTimeString().slice(0, 5) : ''));
 
   return {
     ...e,
@@ -370,8 +394,8 @@ function _normaliseClockEvent(e) {
     photo_url: photoUrl,
     ts,
     type,
-    date: e.date || (ts ? String(ts).slice(0, 10) : null),
-    time: e.time || (ts ? new Date(ts).toTimeString().slice(0, 5) : ''),
+    date: date || null,
+    time,
     synced: e.synced === undefined ? true : e.synced
   };
 }
