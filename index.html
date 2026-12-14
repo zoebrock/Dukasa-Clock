@@ -939,8 +939,13 @@ function MD(a,b){if(!a||!b)return null;const[ah,am]=a.split(":").map(Number);con
 //   6–7.5h = 40 min
 //   8h+    = 50 min
 //   <3h    = no mandated break
+// Must match the Manager Portal's own calcBreakMin() exactly (>8h strictly:
+// 50, 6-8h: 40, 3-6h: 10, under 3h: none) so the same shift gets the same
+// break allowance on the clock, the Staff Portal and the Manager Portal —
+// this used to break at >=8 instead of >8, so an exactly-8h shift (and
+// nothing under it) got 50 here but only 40 everywhere else.
 function getAllottedBreakMins(grossH){
-  if(grossH>=8) return 50;
+  if(grossH>8) return 50;
   if(grossH>=6) return 40;
   if(grossH>=3) return 10;
   return 0;
