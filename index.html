@@ -1200,7 +1200,34 @@ function handlePinOverlayClick(e){
   }
 }
 
-function startClock(){function tick(){const n=new Date();const cl=document.getElementById("home-clock");const dl=document.getElementById("home-date");if(cl)cl.textContent=n.toLocaleTimeString("en-AU");if(dl)dl.textContent=n.toLocaleDateString("en-AU",{weekday:"long",day:"numeric",month:"long",year:"numeric"});}tick();setInterval(tick,1000);}
+// Ticks every break-remaining display on screen (grid tile badges, and the
+// action screen's own break line) once a second from the single already-
+// running clock timer — no separate polling loop, no network call, just a
+// cheap text update so anyone glancing at the grid (or a colleague's action
+// screen) sees break minutes counting down live instead of a stale snapshot
+// frozen at whenever that screen last rendered.
+function _updateLiveBreakBadges(now){
+  document.querySelectorAll(".brk-live").forEach(el=>{
+    const startTs=el.dataset.breakStart;
+    const budget=parseInt(el.dataset.breakBudget||"0",10);
+    const format=el.dataset.breakFormat||"badge";
+    const startMs=startTs?new Date(startTs).getTime():NaN;
+    if(!startTs||isNaN(startMs)){
+      el.textContent=format==="badge"?"On break":"? min remaining";
+      return;
+    }
+    const elapsedMin=Math.floor((now.getTime()-startMs)/60000);
+    const remain=Math.max(0,budget-elapsedMin);
+    if(format==="badge"){
+      el.textContent=remain>0?`On break · ${remain}m left`:"On break · time up";
+      el.classList.toggle("badge-overdue",remain<=0);
+    } else {
+      el.textContent=remain>0?remain+" min remaining":"time up";
+      el.style.color=remain>0?"var(--amber)":"var(--red)";
+    }
+  });
+}
+function startClock(){function tick(){const n=new Date();const cl=document.getElementById("home-clock");const dl=document.getElementById("home-date");if(cl)cl.textContent=n.toLocaleTimeString("en-AU");if(dl)dl.textContent=n.toLocaleDateString("en-AU",{weekday:"long",day:"numeric",month:"long",year:"numeric"});_updateLiveBreakBadges(n);}tick();setInterval(tick,1000);}
 
 // ── BREAK STATE HELPER ─────────────────────────────────────
 function calcBreakState(sortedEvents){
@@ -1424,7 +1451,14 @@ function renderGrid(){
     else if(isLeave){badge=`<span class="st-badge" style="background:#FAEEDA;color:#633806">Leave</span>`;}
     else if(co&&!empAllDone){tileCls+=" has-shift";badge=`<span class="st-badge badge-none">On leave until ${todayShift?todayShift.start:''}</span>`;}
     else if(co){tileCls+=" clocked-out";badge=`<span class="st-badge badge-out">Out ${co.time}</span>`;}
-    else if(onBreak){tileCls+=" on-break";badge=`<span class="st-badge badge-break">On break</span>`;}
+    else if(onBreak){
+      tileCls+=" on-break";
+      const grossHB=todayShift?(MD(todayShift.start,todayShift.end)||0)/60:0;
+      const totalBrkB=getAllottedBreakMins(grossHB);
+      const remainAtStart=Math.max(0,totalBrkB-usedBrk);
+      const startTsB=dayState.activeBreak&&dayState.activeBreak.start?(dayState.activeBreak.start.ts||''):'';
+      badge=`<span class="st-badge badge-break brk-live" data-break-start="${startTsB}" data-break-budget="${remainAtStart}" data-break-format="badge">On break</span>`;
+    }
     else if(ci){
       const nowT2=new Date().toTimeString().slice(0,5);
       const overdue=todayShift&&nowT2>todayShift.end;
@@ -1492,7 +1526,8 @@ function renderActionScreen(){
     const brkHistory=breakSessions2.filter(s=>s.end).map(s=>s.start.time+'–'+s.end.time).join(', ');
     let brkLine;
     if(onBreak){
-      brkLine='Break started '+(activeBreak2&&activeBreak2.start?activeBreak2.start.time:'')+' &middot; <strong style="color:var(--amber)">'+remBrk2+' min remaining</strong>';
+      const startTs2=activeBreak2&&activeBreak2.start?(activeBreak2.start.ts||''):'';
+      brkLine='Break started '+(activeBreak2&&activeBreak2.start?activeBreak2.start.time:'')+' &middot; <strong class="brk-live" data-break-start="'+startTs2+'" data-break-budget="'+remBrk2+'" data-break-format="detail" style="color:var(--amber)">'+remBrk2+' min remaining</strong>';
     } else if(brkHistory){
       const remColor=remBrk2>0?'var(--teal)':'var(--t3)';
       const remText=remBrk2>0?remBrk2+' min remaining':'fully used';
