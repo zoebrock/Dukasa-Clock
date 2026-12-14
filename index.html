@@ -1284,6 +1284,73 @@ function getEmployeeDayState(events, empId, date) {
   };
 }
 
+// A day with a MID-DAY partial leave produces TWO (or more) separate working
+// shift rows for the same employee/date — e.g. 9-12 and 2-5 either side of a
+// 12-2 leave window — not one row. Picking "today's shift" with a plain
+// .find() only ever grabs the first one, which breaks everything downstream
+// once the person clocks out to go on leave and comes back to clock in again:
+// the wrong segment's end time makes them look "overdue" the moment they
+// clock back in, the break allowance is sized off the wrong (shorter) window,
+// and — worst of all — their clock-in/out events get tagged with the wrong
+// shift's id, corrupting hours on the Manager Portal's timesheet. This picks
+// the segment that's actually "in play" right now.
+function _resolveActiveShiftSegment(segments, dayState, nowT) {
+  if (!segments || !segments.length) return { segment: null, allDone: false };
+  const sorted = [...segments].sort((a,b) => String(a.start||'').localeCompare(String(b.start||'')));
+
+  if (sorted.length === 1) {
+    const allDone = !dayState.isClockedIn && !!dayState.clockOut;
+    return { segment: sorted[0], allDone };
+  }
+
+  // Prefer the segment tagged on the still-open clock-in, if there is one.
+  if (dayState.isClockedIn && dayState.clockIn && dayState.clockIn.shiftId) {
+    const tagged = sorted.find(s => String(s.id) === String(dayState.clockIn.shiftId));
+    if (tagged) return { segment: tagged, allDone: false };
+  }
+
+  // Otherwise, trust shiftId tags on completed clock-outs to know which
+  // segment(s) are already done, and offer the earliest one that isn't.
+  const doneIds = new Set(
+    (dayState.events || [])
+      .filter(e => e.type === 'clock-out' && e.shiftId)
+      .map(e => String(e.shiftId))
+  );
+  if (doneIds.size) {
+    const pending = sorted.find(s => !doneIds.has(String(s.id)));
+    if (pending) return { segment: pending, allDone: false };
+    return { segment: sorted[sorted.length - 1], allDone: true };
+  }
+
+  // No reliable tagging at all (e.g. events recorded before this existed) —
+  // fall back to the clock time: whichever segment "now" falls inside, else
+  // the next upcoming one, else the last one if the day's run past all of them.
+  const t = nowT || new Date().toTimeString().slice(0,5);
+  const containing = sorted.find(s => t >= s.start && t < s.end);
+  if (containing) return { segment: containing, allDone: false };
+  const upcoming = sorted.find(s => t < s.start);
+  if (upcoming) return { segment: upcoming, allDone: false };
+  return { segment: sorted[sorted.length - 1], allDone: !dayState.isClockedIn && !!dayState.clockOut };
+}
+
+// Sums every clock-in→clock-out pair recorded today, so the final "Shift
+// complete" total reflects hours across ALL of today's segments (e.g. a
+// morning segment before a partial leave break plus an afternoon segment
+// after it), not just the most recent pair.
+function _totalWorkedMinsToday(events) {
+  let total = 0;
+  let pendingIn = null;
+  for (const e of (events || [])) {
+    if (e.type === 'clock-in') pendingIn = e;
+    else if (e.type === 'clock-out' && pendingIn) {
+      const mins = MD(pendingIn.time, e.time);
+      if (mins != null) total += Math.max(0, mins);
+      pendingIn = null;
+    }
+  }
+  return total;
+}
+
 // Top-of-home-screen card listing everyone on approved leave today — a
 // quick glance before scanning the whole staff grid for sick/leave badges.
 function renderLeaveTodayCard(allStaff,leaveReqs,today){
@@ -1340,7 +1407,7 @@ function renderGrid(){
   renderLeaveTodayCard(all,leaveReqs,today);
   const grid=document.getElementById("staff-grid");grid.innerHTML="";
   staff.forEach(emp=>{
-    const todayShift=todayShifts.find(s=>_id(s.empId)===_id(emp.id));
+    const empSegments=todayShifts.filter(s=>_id(s.empId)===_id(emp.id));
     const isSick=sickDays.find(s=>_id(s.empId)===_id(emp.id)&&s.date===today);
     const isLeave=leaveReqs.find(l=>_id(l.empId)===_id(emp.id)&&l.from<=today&&l.to>=today&&(l.requestKind||l.request_kind)!=="partial_day");
     const dayState=getEmployeeDayState(ce,emp.id,today);
@@ -1350,10 +1417,12 @@ function renderGrid(){
     const usedBrk=dayState.usedMins;
     const col=ROLE_COLORS[emp.role]||"#534AB7";
     const nowT=new Date().toTimeString().slice(0,5);
+    const {segment:todayShift,allDone:empAllDone}=_resolveActiveShiftSegment(empSegments,dayState,nowT);
     // Treat as clocked-out if: marked sick, or past rostered end with no clock-out
     let tileCls="staff-tile";let badge="";
     if(isSick){badge=`<span class="st-badge" style="background:#FCEBEB;color:#791F1F">Sick</span>`;}
     else if(isLeave){badge=`<span class="st-badge" style="background:#FAEEDA;color:#633806">Leave</span>`;}
+    else if(co&&!empAllDone){tileCls+=" has-shift";badge=`<span class="st-badge badge-none">On leave until ${todayShift?todayShift.start:''}</span>`;}
     else if(co){tileCls+=" clocked-out";badge=`<span class="st-badge badge-out">Out ${co.time}</span>`;}
     else if(onBreak){tileCls+=" on-break";badge=`<span class="st-badge badge-break">On break</span>`;}
     else if(ci){
@@ -1392,7 +1461,7 @@ function renderActionScreen(){
   document.getElementById("act-role").textContent=currentEmp.role;
   const today=TODAY();const shifts=DB.get("shifts")||[];const ce=DB.get("clockEvents")||[];
   const sickDays=DB.get("sickDays")||[];const leaveReqs=(DB.get("leaveRequests")||[]).filter(l=>l.status==="approved");
-  const todayShift=shifts.find(s=>_id(s.empId)===_id(currentEmp.id)&&_cleanDate(s.date)===today&&_published(s)&&!(s.entryType==="leave"||s.entry_type==="leave"));
+  const todaySegments=shifts.filter(s=>_id(s.empId)===_id(currentEmp.id)&&_cleanDate(s.date)===today&&_published(s)&&!(s.entryType==="leave"||s.entry_type==="leave"));
   const partialLeaveSeg=shifts.find(s=>_id(s.empId)===_id(currentEmp.id)&&_cleanDate(s.date)===today&&_published(s)&&(s.entryType==="leave"||s.entry_type==="leave"));
   const isSick=sickDays.find(s=>_id(s.empId)===_id(currentEmp.id)&&s.date===today);
   const isLeave=leaveReqs.find(l=>_id(l.empId)===_id(currentEmp.id)&&l.from<=today&&l.to>=today&&(l.requestKind||l.request_kind)!=="partial_day");
@@ -1403,8 +1472,9 @@ function renderActionScreen(){
   const breakSessions2=dayState.sessions;
   const usedBreakMins2=dayState.usedMins;
   const activeBreak2=dayState.activeBreak;
-  currentShiftId=todayShift?.id||null;
   const nowTA=new Date().toTimeString().slice(0,5);
+  const {segment:todayShift,allDone:allSegmentsDone}=_resolveActiveShiftSegment(todaySegments,dayState,nowTA);
+  currentShiftId=todayShift?.id||null;
   const sb=document.getElementById("act-shift-info");
   if(isSick)sb.innerHTML=`<span style="color:var(--red)">Marked as sick today</span>`;
   else if(isLeave)sb.innerHTML=`<span style="color:var(--amber)">On ${isLeave.type} today</span>`;
@@ -1447,7 +1517,23 @@ function renderActionScreen(){
   if(isLeave){btns.innerHTML=`<div class="complete-msg" style="background:var(--al);border-color:var(--amber);color:var(--amber)">On leave today</div>`;}
   else {
     const sickNote=isSick?`<div class="complete-msg" style="background:var(--rl);border-color:var(--red);color:var(--red);margin-bottom:8px">Sick today — you can still clock in/out for any time you do work</div>`:"";
-    if(!ci){btns.innerHTML=sickNote;addBtn(btns,"clock-in","Clock in","abtn-in",!todayShift);}
+    if(!ci){
+      if(co&&!allSegmentsDone){
+        // Stepped out mid-day (e.g. for a partial leave window) and there's
+        // still a later segment to come back to — offer Clock in again
+        // instead of permanently ending the day at the first clock-out.
+        const gapNote=partialLeaveSeg?`<div class="complete-msg" style="background:var(--al);border-color:var(--amber);color:var(--amber);margin-bottom:8px">On partial leave until ${partialLeaveSeg.end} — clock back in when you return</div>`:"";
+        btns.innerHTML=sickNote+gapNote;
+        addBtn(btns,"clock-in","Clock in","abtn-in",!todayShift);
+      } else if(co&&allSegmentsDone){
+        const totalMins=_totalWorkedMinsToday(dayState.events);
+        const dur=((Math.max(0,totalMins-usedBreakMins2))/60).toFixed(1);
+        btns.innerHTML=sickNote+`<div class="complete-msg" style="background:var(--tl);border-color:var(--teal);color:var(--teal)">Shift complete${dur?" - "+dur+"h logged":""}<br><span style="font-size:13px;opacity:.7">See you next time!</span></div>`;
+      } else {
+        btns.innerHTML=sickNote;
+        addBtn(btns,"clock-in","Clock in","abtn-in",!todayShift);
+      }
+    }
     else if(!co){
       // Staff must always clock out — never auto-complete a shift
       btns.innerHTML=sickNote;
@@ -1459,9 +1545,6 @@ function renderActionScreen(){
         if(remBrk2>0) addBtn(btns,"break-start","Start break","abtn-brk",false);
         addBtn(btns,"clock-out","Clock out","abtn-out",false);
       }
-    } else if(co) {
-      const dur=ci&&co?((Math.max(0,MD(ci.time,co.time)-usedBreakMins2))/60).toFixed(1):null;
-      btns.innerHTML=sickNote+`<div class="complete-msg" style="background:var(--tl);border-color:var(--teal);color:var(--teal)">Shift complete${dur?" - "+dur+"h logged":""}<br><span style="font-size:13px;opacity:.7">See you next time!</span></div>`;
     }
   }
   document.getElementById("ot-form").classList.remove("open");
