@@ -383,7 +383,19 @@ function _normaliseClockEvent(e) {
   const empId = e.emp_id || e.empId;
   const shiftId = e.shift_id || e.shiftId || null;
   const photoUrl = e.photo_url || e.photoUrl || null;
-  const date = _cleanDate(e.date || e.clockDate || e.clock_date || (ts ? String(ts).slice(0, 10) : ''));
+  // IMPORTANT: a row written without its own date/time columns (one of the
+  // several insert-payload shapes the Manager Portal falls back to) must have
+  // its date derived from `ts` using LOCAL calendar date — `ts` is stored as
+  // a UTC ISO timestamp, and Australia is UTC+10/11, so naively slicing the
+  // first 10 characters of the string reads the UTC date instead. Any clock
+  // event between local midnight and ~10-11am then lands on the PREVIOUS
+  // day's event list instead of today's — a morning clock-in silently
+  // vanishes from today (looks like they never clocked in), while a same-day
+  // afternoon clock-out (correctly dated) shows up with no matching clock-in
+  // ("randomly clocked out"). new Date(ts) + FD() reads it back in local time.
+  const tsDateObj = ts ? new Date(ts) : null;
+  const tsLocalDate = (tsDateObj && !isNaN(tsDateObj.getTime())) ? FD(tsDateObj) : '';
+  const date = _cleanDate(e.date || e.clockDate || e.clock_date || tsLocalDate);
   const time = _cleanTime(e.time || e.clockTime || e.clock_time || (ts ? new Date(ts).toTimeString().slice(0, 5) : ''));
 
   return {
@@ -1982,6 +1994,24 @@ async function outbox_flush() {
         }
 
         photoUrl = pr.result.url;
+
+        // Persist the URL onto the outbox item THE MOMENT the upload succeeds —
+        // not after the Supabase write below also succeeds. Without this, a
+        // Supabase failure right after a successful photo upload left the item
+        // unsynced with no photoUrl recorded, so the very next flush (every 8s)
+        // re-read `item.photo` and called uploadClockPhoto again — and again,
+        // indefinitely, for as long as the Supabase write kept failing. That's
+        // what put the same clock-in photo into Drive repeatedly instead of
+        // once per real clock event.
+        const current = outbox_get();
+        const idx = current.findIndex(i => i.event.id === item.event.id);
+        if (idx >= 0) {
+          current[idx].event.photoUrl = photoUrl;
+          current[idx].event.photo_url = photoUrl;
+          outbox_save(current);
+        }
+        item.event.photoUrl = photoUrl;
+        item.event.photo_url = photoUrl;
       }
 
       const row = {
