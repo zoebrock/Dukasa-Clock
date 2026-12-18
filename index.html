@@ -848,6 +848,13 @@ function startShiftRealtimeSync() {
 
           try { localStorage.setItem('rx3_shifts', JSON.stringify(CACHE['rx3_shifts'])); } catch(e) {}
           renderGrid();
+          // If someone's mid-way through checking a colleague's (or their own)
+          // status when the manager edits that shift's hours — which is
+          // exactly when the break allowance changes — the action screen also
+          // needs to recompute, not just the grid tile behind it, or it keeps
+          // showing the break total as it was before the edit until they back
+          // out and re-select.
+          if (document.getElementById("screen-action")?.classList.contains("active")) renderActionScreen();
         } catch (e) {
           console.warn('Clock realtime shift refresh failed:', e.message);
         }
